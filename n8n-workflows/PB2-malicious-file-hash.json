@@ -1,0 +1,349 @@
+{
+  "name": "PB2 - Malicious File Hash",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pb2-file-hash",
+        "options": {}
+      },
+      "name": "Wazuh alert (rule 100150)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -272,
+        368
+      ],
+      "webhookId": "pb2-file-hash",
+      "id": "91d63c27-d2ae-43d9-9cd0-5c5cc55a55ec"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.3: take the facts we need from the Wazuh FIM alert (rule 100150)\nlet alert = $json.body !== undefined ? $json.body : $json;      // the integration posts the alert as the request body\nif (typeof alert === 'string') { try { alert = JSON.parse(alert); } catch (e) { alert = {}; } }\nconst s = alert.syscheck || {};\nconst agent = alert.agent || {};\nconst rule = alert.rule || {};\n\nconst sha256 = String(s.sha256_after || '').toLowerCase();\nconst path = String(s.path || '');\nconst fileName = path.split('\\\\').pop();\nconst parts = fileName.toLowerCase().split('.');\nconst ext = parts.length > 1 ? parts[parts.length - 1] : '';\n// \"invoice.pdf.exe\": a harmless-looking extension followed by a dangerous one\nconst DOC_EXT = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'jpg', 'jpeg', 'png', 'txt', 'zip', 'rtf'];\nconst doubleExt = parts.length > 2 && DOC_EXT.includes(parts[parts.length - 2]);\n\n// only act on a real SHA-256 from the monitored lab folder\nconst valid = /^[a-f0-9]{64}$/.test(sha256) && /^c:\\\\soc-test\\\\downloads\\\\/i.test(path);\n\nreturn [{ json: {\n  valid,\n  sha256, sha1: s.sha1_after || '', md5: s.md5_after || '',\n  size: Number(s.size_after) || null,\n  path, fileName, ext, doubleExt,\n  agentId: agent.id || '', agentName: agent.name || '',\n  ruleId: rule.id || '', alertId: alert.id || '', alertTime: alert.timestamp || ''\n} }];\n"
+      },
+      "name": "Extract file facts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -48,
+        368
+      ],
+      "id": "b2635c9a-0b8d-4254-87d1-045203746c89"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb2-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Valid file event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        176,
+        368
+      ],
+      "id": "8b20e0d3-2b54-41a7-8dc1-750033a2f0c4"
+    },
+    {
+      "parameters": {},
+      "name": "Ignore (invalid event)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        432,
+        432
+      ],
+      "id": "4c35e532-87e8-402d-8155-e2a380ba58cb"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/files/{{ $json.sha256 }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "name": "VT file report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        272
+      ],
+      "id": "631acf99-b8dc-4252-91d6-14eafc5305c7",
+      "credentials": {
+        "virusTotalApi": {
+          "id": "2BZ8vHnLHVwn2gux",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.3: risk score + verdict for the file (every point has a reason)\nconst f = $('Extract file facts').first().json;\nconst r = $json;                                     // VirusTotal file report (full response)\nlet body = r.body;\nif (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { /* keep text */ } }\nconst attr = body && body.data && body.data.attributes;\n\nlet score = 0;\nconst reasons = [];\nconst add = (points, why) => { score += points; reasons.push('+' + points + ' ' + why); };\n\nlet vtLookup, vtNote = '';\nlet vtMalicious = null, vtSuspicious = null, vtHarmless = null, vtUndetected = null;\nlet threatLabel = '', typeDescription = '', knownNames = [];\n\nif (r.statusCode === 200 && attr) {\n  vtLookup = 'report';\n  const st = attr.last_analysis_stats || {};\n  vtMalicious = st.malicious || 0; vtSuspicious = st.suspicious || 0;\n  vtHarmless = st.harmless || 0; vtUndetected = st.undetected || 0;\n  threatLabel = (attr.popular_threat_classification && attr.popular_threat_classification.suggested_threat_label) || '';\n  typeDescription = attr.type_description || '';\n  knownNames = (attr.names || []).slice(0, 3);\n  if (vtMalicious >= 3)      add(60, 'VirusTotal: ' + vtMalicious + ' engines flag the file as malicious' + (threatLabel ? ' (' + threatLabel + ')' : ''));\n  else if (vtMalicious >= 1) add(30, 'VirusTotal: ' + vtMalicious + ' engine(s) flag the file as malicious');\n  if (vtSuspicious >= 1)     add(10, 'VirusTotal: ' + vtSuspicious + ' engine(s) rate the file suspicious');\n} else if (r.statusCode === 404) {\n  vtLookup = 'unknown';\n  add(15, 'File hash unknown to VirusTotal (no reputation yet)');\n} else {\n  vtLookup = 'unavailable';\n  const err = body && body.error ? (body.error.code || body.error.message) : '';\n  vtNote = 'VirusTotal unavailable (HTTP ' + (r.statusCode || 'no response') + (err ? ', ' + err : '') + ')';\n}\n\n// file-type heuristics\nconst EXEC = ['exe', 'dll', 'scr', 'ps1', 'bat', 'cmd', 'js', 'jse', 'vbs', 'vbe', 'hta', 'msi', 'lnk', 'jar', 'com', 'pif', 'wsf'];\nif (EXEC.includes(f.ext)) add(15, 'Executable or script file type (.' + f.ext + ')');\nif (f.doubleExt)          add(15, 'Double extension used to disguise the file type (' + f.fileName + ')');\n\nscore = Math.min(score, 100);\nlet verdict = score >= 60 ? 'MALICIOUS' : score >= 30 ? 'SUSPICIOUS' : 'BENIGN';\n\n// safety net: missing data is never reported as safe\nconst enrichmentIncomplete = vtLookup === 'unavailable';\nif (enrichmentIncomplete && verdict === 'BENIGN') {\n  verdict = 'SUSPICIOUS';\n  reasons.push('VirusTotal result missing (' + vtNote + ') - analyst review needed');\n}\nif (reasons.length === 0) reasons.push('No risk indicators found');\n\nreturn [{ json: {\n  ...f,\n  vtLookup, vtNote, vtMalicious, vtSuspicious, vtHarmless, vtUndetected,\n  threatLabel, typeDescription, knownNames,\n  riskScore: score, verdict, reasons, reasonsText: reasons.join('\\n'),\n  enrichmentIncomplete,\n  quarantineCandidate: verdict === 'MALICIOUS'\n} }];\n"
+      },
+      "name": "Risk score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        624,
+        272
+      ],
+      "id": "10d99026-cea7-41c8-9e48-b973b37cc7d2"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb2-ticket",
+              "leftValue": "={{ $json.verdict }}",
+              "rightValue": "BENIGN",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Ticket needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -272,
+        -48
+      ],
+      "id": "e287a7d0-0d9c-4a45-b6aa-65209a1d9419"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.4: build the ServiceNow incident for a suspicious/malicious file\nconst s = $json;\nconst p = s.verdict === 'MALICIOUS' ? '1' : '2';      // MALICIOUS -> P1 critical, SUSPICIOUS -> P3 moderate\nconst vt = s.vtLookup === 'report'\n  ? 'malicious ' + s.vtMalicious + ', suspicious ' + s.vtSuspicious + ', harmless ' + s.vtHarmless + ', undetected ' + s.vtUndetected\n  : (s.vtLookup === 'unknown' ? 'hash unknown to VirusTotal' : s.vtNote);\n\nconst lines = [\n  'Host: ' + s.agentName + ' (Wazuh agent ' + s.agentId + ')',\n  'File: ' + s.path,\n  'SHA-256: ' + s.sha256,\n  'Size: ' + (s.size !== null ? s.size + ' bytes' : 'unknown'),\n  'Detected: ' + s.alertTime + ' (Wazuh FIM, rule ' + s.ruleId + ')',\n  '',\n  'Verdict: ' + s.verdict + ' (risk score ' + s.riskScore + '/100)',\n  'Reasons:',\n  ...(s.reasons || []).map(r => '  - ' + r),\n  '',\n  'VirusTotal: ' + vt,\n  'Threat label: ' + (s.threatLabel || 'none') + (s.typeDescription ? ' | file type: ' + s.typeDescription : ''),\n  'VirusTotal report (analysis page, not the file): https://www.virustotal.com/gui/file/' + s.sha256,\n  '',\n  s.verdict === 'MALICIOUS'\n    ? 'Recommended action: QUARANTINE the file. An analyst must approve it in the n8n form \"PB2 - Approve file quarantine\" with this ticket number. The file stays in place until then.'\n    : 'Recommended action: analyst review. No automatic containment for SUSPICIOUS files.',\n  '',\n  'Created automatically by n8n Playbook 2 (Malicious File Hash).'\n];\n\nreturn [{ json: { ...s, ticketBody: {\n  short_description: '[PB-02] ' + s.verdict + ' file on ' + s.agentName + ': ' + s.fileName,\n  description: lines.join('\\n'),\n  category: 'Security',\n  caller_id: 'YOUR_CALLER_SYS_ID',\n  urgency: p,\n  impact: p\n} } }];\n"
+      },
+      "name": "Build ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -16,
+        -176
+      ],
+      "id": "bf77c832-9828-480e-9950-ee720699bcff"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-INSTANCE.service-now.com/api/now/table/incident",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.ticketBody) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": "={{ true }}"
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "name": "Create ServiceNow incident",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        208,
+        -176
+      ],
+      "id": "0a8c159a-dcbb-4d0b-866c-9423f36c5476",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "4ujTfxW1KS5lwRz3",
+          "name": "ServiceNow n8n Integration"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.4: keep all facts and add the ServiceNow ticket number\nconst s = $('Risk score').first().json;\nconst r = $json;\nlet body = r.body;\nif (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) {} }\nconst t = body && body.result;\nreturn [{ json: { ...s,\n  ticketNumber: t ? t.number : null,\n  ticketSysId: t ? t.sys_id : null,\n  ticketError: t ? '' : 'ServiceNow did not create a ticket (HTTP ' + r.statusCode + ')'\n} }];\n"
+      },
+      "name": "Attach ticket number",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        -176
+      ],
+      "id": "031b5c8e-da8e-4575-86cd-218dfe9f22c2"
+    },
+    {
+      "parameters": {},
+      "name": "No ticket (BENIGN)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -48,
+        48
+      ],
+      "id": "1c7a3cfc-3d11-4bc5-aedf-5f839026665d"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Wazuh alert (rule 100150)": {
+      "main": [
+        [
+          {
+            "node": "Extract file facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract file facts": {
+      "main": [
+        [
+          {
+            "node": "Valid file event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid file event?": {
+      "main": [
+        [
+          {
+            "node": "VT file report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore (invalid event)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VT file report": {
+      "main": [
+        [
+          {
+            "node": "Risk score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ticket needed?": {
+      "main": [
+        [
+          {
+            "node": "Build ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No ticket (BENIGN)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build ticket": {
+      "main": [
+        [
+          {
+            "node": "Create ServiceNow incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create ServiceNow incident": {
+      "main": [
+        [
+          {
+            "node": "Attach ticket number",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Risk score": {
+      "main": [
+        [
+          {
+            "node": "Ticket needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {},
+  "nodeGroups": [],
+  "tags": []
+}

@@ -1,0 +1,39 @@
+<!-- /var/ossec/etc/rules/local_rules.xml (soc-server) - custom rules for the three playbooks.
+     Test before restarting: sudo /var/ossec/bin/wazuh-analysisd -t -->
+
+<group name="soc_lab,sshd,authentication_failures,">
+  <!-- Playbook 1: SSH brute force (5 failed logins from one IP within 60 s) -->
+  <rule id="100100" level="12" frequency="5" timeframe="60" ignore="120">
+    <if_matched_sid>5760</if_matched_sid>
+    <same_source_ip />
+    <description>SOC Lab: SSH brute force - 5+ failed logins from $(srcip) within 60s</description>
+    <mitre><id>T1110.001</id></mitre>
+    <group>authentication_failures,pci_dss_10.2.4,pci_dss_10.2.5,gdpr_IV_11,hipaa_164.312.b,</group>
+  </rule>
+</group>
+
+<group name="soc_lab,pb3,phishing,">
+  <!-- Playbook 3: an endpoint resolved a domain on the phishing blocklist (Sysmon event 22) -->
+  <rule id="100140" level="12">
+    <if_sid>61650</if_sid>
+    <list field="win.eventdata.queryName" lookup="match_key">etc/lists/soc-phishing-domains</list>
+    <description>PB-3: endpoint resolved blocklisted phishing domain $(win.eventdata.queryName) (process: $(win.eventdata.image), user: $(win.eventdata.user))</description>
+    <mitre>
+      <id>T1566.002</id>
+      <id>T1204.001</id>
+    </mitre>
+  </rule>
+</group>
+
+<group name="soc_lab,pb2,syscheck,">
+  <!-- Playbook 2: new file in the monitored download folder (FIM "file added" = 554) -->
+  <rule id="100150" level="10">
+    <if_sid>554</if_sid>
+    <field name="file" type="pcre2">(?i)^c:\\soc-test\\downloads\\</field>
+    <description>PB-2: new file in monitored download folder: $(file)</description>
+    <mitre>
+      <id>T1105</id>
+      <id>T1204.002</id>
+    </mitre>
+  </rule>
+</group>

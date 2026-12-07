@@ -1,0 +1,9 @@
+# never commit secrets or runtime data
+*.env
+n8n.env
+n8n-data/
+*.key
+*_key
+*.pem
+*.tgz
+.DS_Store

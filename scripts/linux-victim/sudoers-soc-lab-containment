@@ -1,0 +1,2 @@
+# /etc/sudoers.d/soc-lab-containment on linux-victim (edit with: sudo visudo -f ...)
+labadmin ALL=(root) NOPASSWD: /usr/local/bin/soc-lab-block-ip.sh

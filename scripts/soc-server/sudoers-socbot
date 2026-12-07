@@ -1,0 +1,2 @@
+# /etc/sudoers.d/socbot on soc-server - the n8n service account may run exactly these two scripts
+socbot ALL=(root) NOPASSWD: /usr/local/sbin/soc-blocklist-add.sh, /usr/local/sbin/soc-blocklist-apply.sh

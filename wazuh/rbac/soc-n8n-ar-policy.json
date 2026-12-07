@@ -1,0 +1,8 @@
+{
+  "name": "soc-n8n-ar-agent002",
+  "policy": {
+    "actions": ["active-response:command"],
+    "resources": ["agent:id:002"],
+    "effect": "allow"
+  }
+}

@@ -1,0 +1,4 @@
+# /var/ossec/etc/lists/soc-phishing-domains  (owner root:wazuh, mode 660)
+# CDB list: key:value. Written by scripts/soc-server/soc-blocklist-add.sh, activated by an approved reload.
+wicar.org:PB3-INC0010030
+malware.wicar.org:PB3-INC0010030

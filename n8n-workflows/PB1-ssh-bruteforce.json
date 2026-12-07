@@ -1,0 +1,323 @@
+{
+  "name": "PB1 - SSH Brute Force Response",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wazuh-alert",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "7ed810cc-5be8-4122-aa67-74419d9046ab",
+      "name": "Webhook",
+      "webhookId": "b8efeea3-c18e-4949-b5d3-f389451a1144"
+    },
+    {
+      "parameters": {
+        "curlImport": "",
+        "httpVariantWarning": "",
+        "method": "GET",
+        "url": "=https://www.virustotal.com/api/v3/ip_addresses/{{ $json.body.data.srcip }}",
+        "": "",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "provideSslCertificates": false,
+        "sendQuery": false,
+        "sendHeaders": false,
+        "sendBody": false,
+        "options": {},
+        "infoMessage": ""
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "3065b4ec-8084-41fb-8047-ea91e83a0554",
+      "name": "VirusTotal HTTP Request",
+      "extendsCredential": "virusTotalApi",
+      "credentials": {
+        "virusTotalApi": {
+          "id": "2BZ8vHnLHVwn2gux",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        704,
+        176
+      ],
+      "id": "f028e15f-e8f5-42f3-b782-1dbb26eb4c17",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pull in both enrichment results\nconst vt = $input.all()[0].json;\nconst shodan = $input.all()[1].json;\n\n// Attacker IP taken straight from the Wazuh alert (most reliable source)\nconst alertIp = $('Webhook').first().json.body?.data?.srcip;\n\n// Lab internal watchlist - simulates an internal IOC / threat-intel feed.\n// Needed because public threat intel (VirusTotal, Shodan) has no data on private IPs.\nconst internalWatchlist = [\"192.168.203.40\"];\n\nlet score = 0;\nconst reasons = [];\n\n// VirusTotal scoring\nconst maliciousVotes = vt?.data?.attributes?.last_analysis_stats?.malicious || 0;\nif (maliciousVotes > 0) {\n  score += Math.min(maliciousVotes * 10, 50); // cap VT contribution at 50\n  reasons.push(`VirusTotal: ${maliciousVotes} engines flagged this IP as malicious`);\n}\n\n// Shodan scoring\nconst openPorts = shodan?.ports || [];\nif (openPorts.length > 5) {\n  score += 15;\n  reasons.push(`Shodan: ${openPorts.length} open ports (unusually exposed)`);\n}\nif (shodan?.tags?.includes(\"malware\") || shodan?.tags?.includes(\"compromised\")) {\n  score += 25;\n  reasons.push(\"Shodan: host tagged as malware/compromised\");\n}\n\n// Internal watchlist scoring\nif (internalWatchlist.includes(alertIp)) {\n  score += 50;\n  reasons.push(`Internal watchlist: ${alertIp} is a known hostile host (lab IOC list)`);\n}\n\n// Wazuh alert severity baseline (always include some weight from the original alert)\nscore += 10; // base score just for triggering rule 100100 (brute force)\nreasons.push(\"Wazuh: SSH brute-force rule 100100 triggered (level 12)\");\n\n// Cap at 100\nscore = Math.min(score, 100);\n\nreturn [{\n  json: {\n    risk_score: score,\n    risk_level: score >= 60 ? \"HIGH\" : score >= 30 ? \"MEDIUM\" : \"LOW\",\n    reasons: reasons,\n    source_ip: alertIp || vt?.data?.id || shodan?.ip_str || \"unknown\",\n    vt_malicious_votes: maliciousVotes,\n    shodan_open_ports: openPorts\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        928,
+        176
+      ],
+      "id": "fd991c79-597a-4374-be67-a4c274c3add0",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.shodan.io/shodan/host/{{ $json.body.data.srcip }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        112,
+        208
+      ],
+      "id": "628dabbe-f56e-40a3-8d37-6e5c20631ed8",
+      "name": "Shodan",
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "c3XdxITNlHwtLv6f",
+          "name": "Query Auth account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "cd048935-e4b4-4eb0-8b73-babd2fd21dbe",
+              "leftValue": "={{ $json.risk_level }}",
+              "rightValue": "LOW",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1152,
+        176
+      ],
+      "id": "474b1f42-50f9-4277-a930-78e40c79eb0e",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-INSTANCE.service-now.com/api/now/table/incident",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"short_description\": \"SOC Alert: SSH Brute Force - Risk Level {{ $json.risk_level }}\",\n  \"description\": \"Automated detection by Wazuh + n8n SOAR pipeline.\\n\\nSource IP: {{ $json.source_ip }}\\nRisk Score: {{ $json.risk_score }}/100\\nRisk Level: {{ $json.risk_level }}\\n\\nReasons:\\n{{ $json.reasons.join('\\\\n') }}\",\n  \"urgency\": \"{{ $json.risk_level === 'HIGH' ? '1' : '2' }}\",\n  \"impact\": \"{{ $json.risk_level === 'HIGH' ? '1' : '2' }}\",\n  \"category\": \"security\",\n  \"caller_id\": \"YOUR_CALLER_SYS_ID\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1376,
+        80
+      ],
+      "id": "9edc0e39-ac81-4987-b04b-c5795ce7e460",
+      "name": "Create ServiceNow Incident",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "4ujTfxW1KS5lwRz3",
+          "name": "ServiceNow n8n Integration"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "0fe5d9cc-697a-4ae4-98ea-9efece86e0d6",
+              "leftValue": "={{ $json.risk_level }}",
+              "rightValue": "HIGH",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1392,
+        304
+      ],
+      "id": "b3006192-e343-4d39-91d7-4e41c248c14c",
+      "name": "HIGH"
+    },
+    {
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "=sudo -n /usr/local/bin/soc-lab-block-ip.sh {{ $json.source_ip }}"
+      },
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        1616,
+        304
+      ],
+      "id": "b943409f-c785-4502-adb1-00a29fc31344",
+      "name": "Block Attacker IP",
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "MuruYE2lFZLPc7tq",
+          "name": "SSH Private Key account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "VirusTotal HTTP Request",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Shodan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VirusTotal HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shodan": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "HIGH",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Create ServiceNow Incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create ServiceNow Incident": {
+      "main": [
+        []
+      ]
+    },
+    "HIGH": {
+      "main": [
+        [
+          {
+            "node": "Block Attacker IP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Block Attacker IP": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}

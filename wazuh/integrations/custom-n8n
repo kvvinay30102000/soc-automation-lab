@@ -1,0 +1,14 @@
+#!/var/ossec/framework/python/bin/python3
+# /var/ossec/integrations/custom-n8n  (owner root:wazuh, mode 750)
+# Forwards a Wazuh alert to the n8n webhook given in the <integration> block (argv[3]).
+import sys, json, urllib.request
+def main():
+    if len(sys.argv) < 4 or not sys.argv[3].startswith("http"):
+        sys.stderr.write("custom-n8n: missing or invalid hook_url argument\n"); sys.exit(1)
+    alert_file = sys.argv[1]; webhook_url = sys.argv[3]
+    with open(alert_file) as f: alert_json = json.load(f)
+    data = json.dumps(alert_json).encode("utf-8")
+    req = urllib.request.Request(webhook_url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+    try: urllib.request.urlopen(req, timeout=10)
+    except Exception as e: sys.stderr.write(f"custom-n8n integration error ({webhook_url}): {e}\n")
+if __name__ == "__main__": main()

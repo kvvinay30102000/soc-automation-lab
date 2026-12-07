@@ -1,0 +1,33 @@
+<!-- Blocks added to /var/ossec/etc/ossec.conf on soc-server (inside <ossec_config>). -->
+
+<!-- Wazuh -> n8n: one block per playbook; custom-n8n reads the hook URL from argv[3] -->
+<integration>
+  <name>custom-n8n</name>
+  <hook_url>http://localhost:5678/webhook/wazuh-alert</hook_url>
+  <rule_id>100100</rule_id>
+  <alert_format>json</alert_format>
+</integration>
+<integration>
+  <name>custom-n8n</name>
+  <hook_url>http://192.168.203.10:5678/webhook/pb2-file-hash</hook_url>
+  <rule_id>100150</rule_id>
+  <alert_format>json</alert_format>
+</integration>
+
+<!-- Playbook 3 blocklist (inside <ruleset>) -->
+<list>etc/lists/soc-phishing-domains</list>
+
+<!-- Playbook 2 quarantine. rules_id 100159 does not exist, so the response never fires
+     automatically: it runs only when n8n calls PUT /active-response after an analyst approved. -->
+<command>
+  <name>soc-quarantine</name>
+  <executable>soc-quarantine.cmd</executable>
+  <timeout_allowed>no</timeout_allowed>
+</command>
+<active-response>
+  <disabled>no</disabled>
+  <command>soc-quarantine</command>
+  <location>defined-agent</location>
+  <agent_id>002</agent_id>
+  <rules_id>100159</rules_id>
+</active-response>

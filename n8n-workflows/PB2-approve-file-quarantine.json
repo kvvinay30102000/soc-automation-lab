@@ -1,0 +1,579 @@
+{
+  "name": "PB2 - Approve File Quarantine",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "basicAuth",
+        "formTitle": "Approve file quarantine (Playbook 2)",
+        "formDescription": "Moves ONE file flagged MALICIOUS by Playbook 2 into C:\\SOC-Quarantine on win-victim. The file path and agent are taken from the ServiceNow ticket, not from this form. Approve only after reading the ticket.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Analyst name",
+              "placeholder": "e.g. Vinay K",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Ticket number",
+              "placeholder": "e.g. INC0010040",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "SHA-256 of the file",
+              "placeholder": "copy from the ticket (64 characters)",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Decision",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "I approve: move the file to C:\\SOC-Quarantine on win-victim"
+                  },
+                  {
+                    "option": "Reject: leave the file in place, I handle it manually"
+                  }
+                ]
+              },
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Quarantine approval form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        224
+      ],
+      "webhookId": "7c355f55-de50-45bf-b357-eb18d35902e7",
+      "id": "f3827628-f0e8-4e50-b7a3-2d8c0d04191a",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "gEFy92bJZGtTg382",
+          "name": "PB3 approver form login"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.5: check the analyst's input before anything touches ServiceNow or Wazuh\nconst f = $json;\nconst approver = String(f['Analyst name'] || '').trim();\nconst ticket = String(f['Ticket number'] || '').trim().toUpperCase();\nconst sha256 = String(f['SHA-256 of the file'] || '').trim().toLowerCase();\nconst decisionText = String(f['Decision'] || '');\nconst approve = decisionText.startsWith('I approve');\nconst reject = decisionText.startsWith('Reject');\nconst problems = [];\nif (!/^[A-Za-z][A-Za-z .-]{1,39}$/.test(approver)) problems.push('name: letters, spaces, dots or hyphens only (2-40 characters)');\nif (!/^INC[0-9]{7}$/.test(ticket)) problems.push('ticket number must look like INC0010036');\nif (!/^[0-9a-f]{64}$/.test(sha256)) problems.push('SHA-256 must be 64 hexadecimal characters');\nif (!approve && !reject) problems.push('no decision selected');\nreturn [{ json: { approver, ticket, sha256, decision: approve ? 'APPROVE' : 'REJECT', valid: problems.length === 0, problems } }];\n"
+      },
+      "name": "Validate input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        224
+      ],
+      "id": "4b7775b7-1d7b-48f1-99ab-740b48d45d4a"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb2-q-1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Input valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        448,
+        224
+      ],
+      "id": "69ed9c8c-5773-4997-9d97-8e8b2eec2b81"
+    },
+    {
+      "parameters": {
+        "url": "=https://YOUR-INSTANCE.service-now.com/api/now/table/incident?sysparm_query=number={{ $json.ticket }}&sysparm_fields=sys_id,number,short_description,description,state&sysparm_limit=1",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "name": "Get ServiceNow ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        144
+      ],
+      "id": "52b6ce89-1474-476e-bae9-d60f37b58417",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "4ujTfxW1KS5lwRz3",
+          "name": "ServiceNow n8n Integration"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.5: the TICKET decides what may be quarantined, not the form.\n// The analyst only names the ticket and confirms the hash; path and agent come from the ticket.\nconst v = $('Validate input').first().json;\nconst r = $json;\nlet body = r.body;\nif (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) {} }\nconst t = body && Array.isArray(body.result) ? body.result[0] : null;\nconst ALLOWED_AGENTS = ['002'];                 // allow-list: only win-victim\nconst ALLOWED_DIR = 'c:\\\\soc-test\\\\downloads\\\\';\nconst problems = [];\nlet filePath = '', agentId = '', sysId = '';\nif (r.statusCode !== 200) problems.push('ServiceNow lookup failed (HTTP ' + r.statusCode + ')');\nelse if (!t) problems.push('ticket ' + v.ticket + ' not found');\nelse {\n  sysId = t.sys_id;\n  const sd = String(t.short_description || '');\n  const desc = String(t.description || '');\n  if (!sd.startsWith('[PB-02] MALICIOUS')) problems.push('ticket is not a Playbook 2 MALICIOUS file ticket');\n  if (['6', '7', '8'].includes(String(t.state))) problems.push('ticket is already resolved, closed or canceled');\n  const mHash = desc.match(/^SHA-256: ([0-9a-f]{64})\\s*$/m);\n  if (!mHash || mHash[1] !== v.sha256) problems.push('the SHA-256 does not match the ticket');\n  const mFile = desc.match(/^File: (.+?)\\s*$/m);\n  filePath = mFile ? mFile[1] : '';\n  if (!filePath.toLowerCase().startsWith(ALLOWED_DIR)) problems.push('file path in the ticket is outside the allowed folder');\n  const mAgent = desc.match(/\\(Wazuh agent (\\d{3})\\)/);\n  agentId = mAgent ? mAgent[1] : '';\n  if (!ALLOWED_AGENTS.includes(agentId)) problems.push('agent ' + (agentId || '?') + ' is not on the quarantine allow-list');\n}\nreturn [{ json: { ...v, sysId, filePath, agentId, ticketOk: problems.length === 0, problems: v.problems.concat(problems) } }];\n"
+      },
+      "name": "Check ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        144
+      ],
+      "id": "c84eb55a-9558-40f6-aaf2-4418441ca6c5"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb2-q-2",
+              "leftValue": "={{ $json.ticketOk }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Ticket checks passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        144
+      ],
+      "id": "4704ffe8-01b2-4585-9e26-4e858f086f44"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb2-q-3",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "APPROVE",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        80
+      ],
+      "id": "9c714613-514b-41aa-a9cb-0705fcd9460b"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://172.17.0.1:55000/security/user/authenticate?raw=true",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "name": "Wazuh login (soc-n8n-ar)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1568,
+        0
+      ],
+      "id": "d7e627d8-fc82-4c06-8a87-817b03145267",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "ntnJWANic17AB8aU",
+          "name": "Wazuh API soc-n8n-ar"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.5: body for PUT /active-response + robust token handling\nconst c = $('Check ticket').first().json;\nconst r = $json;\n// n8n puts a text response in \"body\" or in \"data\" depending on settings - accept both\nconst raw = (r.body !== undefined && r.body !== null && r.body !== '') ? r.body : r.data;\nconst token = String(raw || '').trim();\nconst loginOk = r.statusCode === 200 && token.startsWith('eyJ');\nconst arBody = {\n  command: 'soc-quarantine0',\n  arguments: [c.ticket],\n  alert: { syscheck: { path: c.filePath, sha256_after: c.sha256 } }\n};\nreturn [{ json: { ...c, loginStatus: r.statusCode, loginOk, token, arBody } }];"
+      },
+      "name": "Build Wazuh request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        0
+      ],
+      "id": "0fbbed80-9734-47fe-99e7-b67c46a1e8c8"
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://172.17.0.1:55000/active-response?agents_list={{ $json.agentId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.arBody) }}",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "name": "Wazuh quarantine (active response)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2016,
+        0
+      ],
+      "id": "e68aba0f-d66d-4685-ad4d-735db5f2b77c",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.5: work note for the ServiceNow ticket (approve and reject paths)\nconst c = $('Check ticket').first().json;\nconst now = new Date().toISOString();\nlet outcome, workNote;\nif (c.decision === 'REJECT') {\n  outcome = 'REJECTED';\n  workNote = '[PB-02] Quarantine REJECTED by ' + c.approver + ' at ' + now + '. The file was left in place: ' + c.filePath + '. The analyst handles the case manually.';\n} else {\n  let b = $json.body;\n  if (typeof b === 'string') { try { b = JSON.parse(b); } catch (e) {} }\n  const sent = $json.statusCode === 200 && b && b.error === 0 && b.data && b.data.total_affected_items === 1;\n  let why = 'HTTP ' + $json.statusCode;\n  if (b && b.title) why += ', ' + b.title;\n  if (b && b.detail) why += ': ' + b.detail;\n  if (b && b.data && b.data.failed_items && b.data.failed_items[0]) why += ', ' + b.data.failed_items[0].error.message;\n  outcome = sent ? 'SENT' : 'FAILED';\n  workNote = sent\n    ? '[PB-02] Quarantine APPROVED by ' + c.approver + ' at ' + now + '. Wazuh active response soc-quarantine sent to agent ' + c.agentId + ' for ' + c.filePath + ' (SHA-256 ' + c.sha256 + '). The endpoint re-checks the hash and MOVES the file to C:\\\\SOC-Quarantine (never deletes). Confirmation: Wazuh FIM alert 553 (file deleted) for this path and the endpoint log soc-quarantine.log.'\n    : '[PB-02] Quarantine APPROVED by ' + c.approver + ' at ' + now + ', but the Wazuh API call FAILED (' + why + '). Nothing was moved. Check the Wazuh API and the n8n credential.';\n}\nreturn [{ json: { ...c, outcome, workNote } }];\n"
+      },
+      "name": "Build work note",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        80
+      ],
+      "id": "361d16c9-e9a8-4f87-bdf5-47977aa1bd3c"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://YOUR-INSTANCE.service-now.com/api/now/table/incident/{{ $json.sysId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ work_notes: $json.workNote }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "name": "ServiceNow work note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2464,
+        80
+      ],
+      "id": "4c6c150a-a2d9-422f-9f00-bc87b6787df1",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "4ujTfxW1KS5lwRz3",
+          "name": "ServiceNow n8n Integration"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-2 step 2.5: text for the analyst's result page (every path ends here)\nconst j = $json;\nlet title, text;\nif (j.valid === false || j.ticketOk === false) {\n  title = 'Not executed - checks failed';\n  text = 'Nothing was changed. Problems: ' + (j.problems || []).join('; ') + '.';\n} else {\n  const c = $('Build work note').first().json;\n  if (c.outcome === 'SENT') {\n    title = 'Quarantine sent to win-victim';\n    text = 'Approved by ' + c.approver + ' for ' + c.ticket + '. The endpoint re-checks the hash and moves ' + c.filePath + ' to C:\\\\SOC-Quarantine.';\n  } else if (c.outcome === 'REJECTED') {\n    title = 'Quarantine rejected';\n    text = 'Rejected by ' + c.approver + ' for ' + c.ticket + '. The file was left in place.';\n  } else {\n    title = 'Quarantine FAILED';\n    text = c.workNote;\n  }\n  text += (j.statusCode === 200 || j.statusCode === 201)\n    ? ' Work note added to ' + c.ticket + '.'\n    : ' WARNING: the work note could not be written to ServiceNow (HTTP ' + j.statusCode + ').';\n}\nreturn [{ json: { resultTitle: title, resultText: text } }];\n"
+      },
+      "name": "Result text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        272
+      ],
+      "id": "ffa57355-23ef-4f54-ad5e-1b54ef58189f"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "={{ $json.resultTitle }}",
+        "completionMessage": "={{ $json.resultText }}",
+        "options": {}
+      },
+      "name": "Answer analyst",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        2912,
+        272
+      ],
+      "webhookId": "pb2-approve-quarantine-end",
+      "id": "28e4da19-9e61-4ccb-b8c2-112bb778285e"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Quarantine approval form": {
+      "main": [
+        [
+          {
+            "node": "Validate input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate input": {
+      "main": [
+        [
+          {
+            "node": "Input valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input valid?": {
+      "main": [
+        [
+          {
+            "node": "Get ServiceNow ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get ServiceNow ticket": {
+      "main": [
+        [
+          {
+            "node": "Check ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check ticket": {
+      "main": [
+        [
+          {
+            "node": "Ticket checks passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ticket checks passed?": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Wazuh login (soc-n8n-ar)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build work note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh login (soc-n8n-ar)": {
+      "main": [
+        [
+          {
+            "node": "Build Wazuh request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Wazuh request": {
+      "main": [
+        [
+          {
+            "node": "Wazuh quarantine (active response)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wazuh quarantine (active response)": {
+      "main": [
+        [
+          {
+            "node": "Build work note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build work note": {
+      "main": [
+        [
+          {
+            "node": "ServiceNow work note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ServiceNow work note": {
+      "main": [
+        [
+          {
+            "node": "Result text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result text": {
+      "main": [
+        [
+          {
+            "node": "Answer analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {},
+  "nodeGroups": [],
+  "tags": []
+}

@@ -1,0 +1,7 @@
+# Appended to /etc/ufw/after.rules on soc-server (Phase 10).
+# Docker publishes container ports past UFW; this DOCKER-USER rule drops new connections to n8n (5678)
+# on the lab interface unless they come from the analyst workstation (192.168.203.1).
+*filter
+:DOCKER-USER - [0:0]
+-A DOCKER-USER -i ens160 -p tcp -m conntrack --ctorigdstport 5678 ! -s 192.168.203.1 -j DROP
+COMMIT

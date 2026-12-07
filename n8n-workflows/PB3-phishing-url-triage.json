@@ -1,0 +1,948 @@
+{
+  "name": "PB3 - Phishing URL Triage",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Report a suspicious link",
+        "formDescription": "Paste a link you think is phishing. Do not open it. The SOC will check it automatically.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Your name",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Your e-mail",
+              "fieldType": "email",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Suspicious URL",
+              "placeholder": "e.g. hxxps://example[.]com/login",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Comment",
+              "fieldType": "textarea"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Report Phishing Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        2432,
+        848
+      ],
+      "webhookId": "31a0db0f-802b-4018-8187-01749dfa1d43",
+      "id": "1256bf71-7b97-4fe2-beae-593af31dbb8d"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-3 step 3.2 (v2): normalise the reported URL - no URL() class needed\n// Allow-list: our own trusted domains -> BENIGN without lookups\nconst ALLOWLIST = ['your-company.example'];   // replace with your own trusted domains\n// Shared hosting: never blocklist the whole domain (collateral damage)\nconst SHARED_HOSTING = ['appspot.com', 'github.io', 'blogspot.com', 'googleusercontent.com', 'sharepoint.com', 'herokuapp.com', 'azurewebsites.net', 'cloudfront.net', 'web.app', 'firebaseapp.com', 'netlify.app', 'pages.dev'];\nconst SHORTENERS = ['bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'ow.ly', 'is.gd', 'buff.ly', 'rebrand.ly', 'cutt.ly', 'rb.gy'];\nconst matches = (host, list) => list.some(d => host === d || host.endsWith('.' + d));\n\n// base64url without '=' padding, written by hand so it works in any n8n sandbox\nfunction b64url(str) {\n  const bytes = unescape(encodeURIComponent(str));   // UTF-8 bytes as a binary string\n  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';\n  let out = '';\n  for (let i = 0; i < bytes.length; i += 3) {\n    const b0 = bytes.charCodeAt(i), b1 = bytes.charCodeAt(i + 1), b2 = bytes.charCodeAt(i + 2);\n    out += A[b0 >> 2] + A[((b0 & 3) << 4) | (b1 >> 4 || 0)];\n    if (i + 1 < bytes.length) out += A[((b1 & 15) << 2) | (b2 >> 6 || 0)];\n    if (i + 2 < bytes.length) out += A[b2 & 63];\n  }\n  return out;\n}\n\nreturn items.map(item => {\n  const f = item.json;\n  const raw = String(f['Suspicious URL'] || '').trim();\n  const invalid = (why) => ({ json: { valid: false, raw, error: why, reporterName: f['Your name'], reporterEmail: f['Your e-mail'] } });\n\n  // 1. Refang: hxxp -> http, [.] (.) {.} -> ., [:] -> :, remove spaces\n  let url = raw\n    .replace(/^hxxp/i, 'http')\n    .replace(/\\[\\.\\]|\\(\\.\\)|\\{\\.\\}/g, '.')\n    .replace(/\\[:\\]/g, ':')\n    .replace(/\\s+/g, '');\n\n  // 2. Add a scheme if missing\n  if (!/^[a-z][a-z0-9+.-]*:\\/\\//i.test(url)) url = 'http://' + url;\n\n  // 3. Split into scheme, optional user@, host, optional :port, rest (path/query)\n  const m = url.match(/^([a-z][a-z0-9+.-]*):\\/\\/([^\\/?#@]*@)?([^\\/?#:]+)(:\\d+)?([^#]*)/i);\n  if (!m) return invalid('Not a valid URL');\n  const scheme = m[1].toLowerCase();\n  const userinfo = m[2] || '';\n  const host = m[3].toLowerCase();\n  const port = m[4] || '';\n  const rest = m[5] || '/';\n  const isIp = /^\\d{1,3}(\\.\\d{1,3}){3}$/.test(host);\n  if (!isIp && !/^[a-z0-9-]+(\\.[a-z0-9-]+)+$/.test(host)) return invalid('Not a valid URL (no proper domain)');\n\n  const cleanUrl = scheme + '://' + userinfo + host + port + (rest.startsWith('/') ? rest : '/' + rest);\n  const domain = isIp ? host : host.split('.').slice(-2).join('.');   // simple: last two labels\n\n  // 4. VirusTotal URL identifier = base64url(url) without '=' padding\n  const vtId = b64url(cleanUrl);\n\n  return { json: {\n    valid: true, raw, url: cleanUrl, host, domain, isIp, vtId,\n    hasUserinfo: userinfo !== '',\n    allowlisted: matches(host, ALLOWLIST),\n    sharedHosting: matches(host, SHARED_HOSTING),\n    shortener: matches(host, SHORTENERS),\n    reporterName: f['Your name'], reporterEmail: f['Your e-mail'],\n    comment: f['Comment'] || '', reportedAt: new Date().toISOString()\n  } };\n});\n"
+      },
+      "name": "Normalise URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2656,
+        848
+      ],
+      "id": "b177fae2-1ad6-47b7-8ac7-943ca94ba0d7"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb3-allowlisted",
+              "leftValue": "={{ $json.allowlisted }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Allow-listed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3104,
+        768
+      ],
+      "id": "4f7b6a9c-72ef-49dc-b9a0-ed45efe2ac2b"
+    },
+    {
+      "parameters": {},
+      "name": "BENIGN (allow-listed)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        6688,
+        480
+      ],
+      "id": "3e1c141a-4c45-4a0b-b63c-968b70f5d193"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/urls/{{ $json.vtId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "name": "VT URL report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3328,
+        848
+      ],
+      "id": "3758b3e2-508b-4c34-857a-a18e9269f28b",
+      "credentials": {
+        "virusTotalApi": {
+          "id": "2BZ8vHnLHVwn2gux",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb3-found",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Known to VT?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3552,
+        848
+      ],
+      "id": "6c6cbcff-b564-4650-ab63-03d182c902cc"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb3-404",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 404,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Unknown URL (404)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3776,
+        1040
+      ],
+      "id": "78ebdd5c-14bf-4bf2-8baf-60d201940e23"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.virustotal.com/api/v3/urls",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "url",
+              "value": "={{ $('Normalise URL').first().json.url }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "name": "VT submit URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4000,
+        944
+      ],
+      "id": "246cab9f-dd3d-4e5c-a56c-ad73529ac53f",
+      "credentials": {
+        "virusTotalApi": {
+          "id": "2BZ8vHnLHVwn2gux",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 20
+      },
+      "name": "Wait 20 s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4224,
+        944
+      ],
+      "webhookId": "pb3-wait-20s",
+      "id": "064ebced-3cbc-419d-afaf-4f9e0e289f90"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/analyses/{{ $json.body.data.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "name": "VT get analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4448,
+        944
+      ],
+      "id": "50861b47-d50e-4b7c-8cd9-041c66cd4d9a",
+      "credentials": {
+        "virusTotalApi": {
+          "id": "2BZ8vHnLHVwn2gux",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-3 step 3.3 (v2): turn the VirusTotal answer (report or fresh analysis) into clean fields\nconst n = $('Normalise URL').first().json;\nconst r = $json;                                   // full response: statusCode, body\nlet body = r.body;\nif (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { /* keep as text */ } }\nconst data = body && body.data;\nconst sc = r.statusCode;\nconst out = { ...n, vtLookup: 'unavailable', vtMalicious: null, vtSuspicious: null, vtHarmless: null, vtUndetected: null, vtNote: '' };\n\nif (sc === 200 && data && data.attributes && data.attributes.last_analysis_stats) {\n  // Existing URL report (GET /urls/{id})\n  const a = data.attributes, s = a.last_analysis_stats;\n  Object.assign(out, { vtLookup: 'report', vtMalicious: s.malicious, vtSuspicious: s.suspicious, vtHarmless: s.harmless, vtUndetected: s.undetected,\n    vtLastAnalysis: a.last_analysis_date ? new Date(a.last_analysis_date * 1000).toISOString() : null,\n    vtThreatNames: a.threat_names || [] });\n} else if (sc === 200 && data && data.attributes && data.attributes.stats) {\n  // Fresh analysis (GET /analyses/{id}) after submitting an unknown URL\n  const a = data.attributes, s = a.stats;\n  Object.assign(out, { vtLookup: a.status === 'completed' ? 'fresh-analysis' : 'analysis-' + a.status,\n    vtMalicious: s.malicious, vtSuspicious: s.suspicious, vtHarmless: s.harmless, vtUndetected: s.undetected });\n  if (a.status !== 'completed') out.vtNote = 'VirusTotal analysis not finished yet (' + a.status + '); result may be incomplete';\n} else {\n  const code = body && body.error ? body.error.code : '';\n  const type = data && data.type ? ', type ' + data.type : '';\n  out.vtNote = 'VirusTotal unavailable (HTTP ' + sc + (code ? ', ' + code : '') + type + ')';\n}\nreturn [{ json: out }];\n"
+      },
+      "name": "VT URL summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4672,
+        912
+      ],
+      "id": "950b0c1d-3b19-4850-b158-ed24dd2f49ea"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb3-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Valid URL?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        848
+      ],
+      "id": "05966ca6-2495-489a-b115-bb18ff7e5a83"
+    },
+    {
+      "parameters": {},
+      "name": "INVALID input (stop)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        6688,
+        1328
+      ],
+      "id": "1d86f818-c71c-46d4-9c57-5ff7522a5c63"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.virustotal.com/api/v3/domains/{{ $json.domain }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "virusTotalApi",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "name": "VT domain report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4896,
+        912
+      ],
+      "id": "8a4f96b2-1139-41d1-b835-884ccbe4d3db",
+      "credentials": {
+        "virusTotalApi": {
+          "id": "2BZ8vHnLHVwn2gux",
+          "name": "VirusTotal account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-3 step 3.4: risk score + verdict (explainable: every point has a reason)\nconst u = $('VT URL summary').first().json;      // URL facts + VirusTotal URL result\nconst r = $json;                                   // VirusTotal domain report (full response)\nlet body = r.body;\nif (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { /* keep text */ } }\nconst dAttr = body && body.data && body.data.attributes;\n\nlet score = 0;\nconst reasons = [];\nconst add = (points, why) => { score += points; reasons.push('+' + points + ' ' + why); };\n\n// 1. VirusTotal URL verdicts (strongest evidence)\nif (u.vtMalicious >= 3)      add(60, 'VirusTotal: ' + u.vtMalicious + ' engines flag the URL as malicious');\nelse if (u.vtMalicious >= 1) add(30, 'VirusTotal: ' + u.vtMalicious + ' engine(s) flag the URL as malicious');\nif (u.vtSuspicious >= 1)     add(10, 'VirusTotal: ' + u.vtSuspicious + ' engine(s) rate the URL suspicious');\n\n// 2. VirusTotal domain report\nlet domainMalicious = null, domainCreated = null, domainAgeDays = null;\nif (r.statusCode === 200 && dAttr) {\n  domainMalicious = dAttr.last_analysis_stats ? dAttr.last_analysis_stats.malicious : null;\n  if (domainMalicious >= 1) add(20, 'VirusTotal: domain ' + u.domain + ' flagged by ' + domainMalicious + ' engine(s)');\n  if (dAttr.creation_date) {\n    domainCreated = new Date(dAttr.creation_date * 1000).toISOString().slice(0, 10);\n    domainAgeDays = Math.floor((Date.now() / 1000 - dAttr.creation_date) / 86400);\n    if (domainAgeDays < 30) add(20, 'Domain is only ' + domainAgeDays + ' days old (registered ' + domainCreated + ')');\n  }\n}\n\n// 3. Heuristics on the URL itself\nconst path = u.url.slice(u.url.indexOf(u.host) + u.host.length);\nif (u.isIp)                               add(15, 'Host is an IP address instead of a domain name');\nif (u.host.includes('xn--'))              add(15, 'Punycode in host name (possible look-alike domain)');\nif (u.hasUserinfo)                        add(15, \"'@' in the URL (hides the real destination)\");\nif (u.shortener)                          add(10, 'URL shortener hides the real destination');\nif (/login|signin|verify|account|password|update|secure|wallet|bank/i.test(u.host + path))\n                                          add(10, 'Phishing keyword in the URL');\nif (!u.isIp && u.host.split('.').length - 2 > 3) add(5, 'Unusually many subdomain levels');\n\nscore = Math.min(score, 100);\nlet verdict = score >= 60 ? 'MALICIOUS' : score >= 30 ? 'SUSPICIOUS' : 'BENIGN';\n\n// 4. Safety net: if VirusTotal could not give a full answer, a human must look\nconst incomplete = u.vtLookup === 'unavailable' || String(u.vtLookup).startsWith('analysis-');\nif (incomplete && verdict === 'BENIGN') {\n  verdict = 'SUSPICIOUS';\n  reasons.push('VirusTotal result missing or incomplete (' + (u.vtNote || u.vtLookup) + ') - analyst review needed');\n}\nif (reasons.length === 0) reasons.push('No risk indicators found');\n\nreturn [{ json: {\n  ...u,\n  domainMalicious, domainCreated, domainAgeDays,\n  enrichmentIncomplete: incomplete,\n  riskScore: score,\n  verdict,\n  reasons,\n  reasonsText: reasons.join('\\n'),\n  blocklistDomain: verdict === 'MALICIOUS' && !u.sharedHosting && !u.isIp\n} }];\n"
+      },
+      "name": "Risk score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5120,
+        912
+      ],
+      "id": "72bfbb53-e1aa-4f5c-ba3e-e200bd677e15"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb3-ticket",
+              "leftValue": "={{ $json.verdict }}",
+              "rightValue": "BENIGN",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Ticket needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5344,
+        912
+      ],
+      "id": "4f263ad9-67f5-488b-b851-ee5a5409bb8c"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-3 step 3.5: build the ServiceNow incident (URL shown defanged so nobody clicks it)\nconst s = $json;\nconst defang = (t) => String(t || '').replace(/^http/i, 'hxxp').replace(/\\./g, '[.]');\nconst p = s.verdict === 'MALICIOUS' ? '1' : '2';      // MALICIOUS -> P1 critical, SUSPICIOUS -> P3 moderate\n\nconst lines = [\n  'Reported URL (defanged, do NOT open): ' + defang(s.url),\n  'Reporter: ' + (s.reporterName || '?') + ' <' + (s.reporterEmail || '?') + '>' + (s.comment ? ' - comment: ' + s.comment : ''),\n  'Reported at: ' + s.reportedAt,\n  '',\n  'Verdict: ' + s.verdict + ' (risk score ' + s.riskScore + '/100)',\n  'Reasons:',\n  ...(s.reasons || []).map(r => '  - ' + r),\n  '',\n  'VirusTotal URL: malicious ' + s.vtMalicious + ', suspicious ' + s.vtSuspicious + ', harmless ' + s.vtHarmless + ' (lookup: ' + s.vtLookup + (s.vtNote ? ', ' + s.vtNote : '') + ')',\n  'Threat names: ' + ((s.vtThreatNames || []).join(', ') || 'none'),\n  'Domain: ' + defang(s.domain) + (s.domainCreated ? ', registered ' + s.domainCreated : '') + (s.domainMalicious !== null && s.domainMalicious !== undefined ? ', flagged by ' + s.domainMalicious + ' engine(s)' : ''),\n  s.sharedHosting ? 'Shared hosting: domain will NOT be blocklisted (only this URL is malicious).' :\n    (s.blocklistDomain ? 'Domain will be added to the SOC blocklist (Playbook 3, step 3.6).' : 'No blocklist action.'),\n  '',\n  'Created automatically by n8n Playbook 3 (Phishing URL Triage).'\n];\n\nreturn [{ json: { ...s, ticketBody: {\n  short_description: '[PB-03] ' + s.verdict + ' phishing URL reported: ' + defang(s.host),\n  description: lines.join('\\n'),\n  category: 'Security',\n  caller_id:'YOUR_CALLER_SYS_ID',\n  urgency: p,\n  impact: p\n} } }];\n"
+      },
+      "name": "Build ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5568,
+        848
+      ],
+      "id": "265ceab8-89f2-400f-828a-8cc4f31d4a66"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-INSTANCE.service-now.com/api/now/table/incident",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.ticketBody) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "name": "Create ServiceNow incident",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5792,
+        848
+      ],
+      "id": "dd50f27e-5836-4585-89fd-12415b6dd571",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "4ujTfxW1KS5lwRz3",
+          "name": "ServiceNow n8n Integration"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-3 step 3.5: keep all facts and add the ServiceNow ticket number\nconst s = $('Risk score').first().json;\nconst r = $json;\nlet body = r.body;\nif (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) {} }\nconst t = body && body.result;\nreturn [{ json: { ...s,\n  ticketNumber: t ? t.number : null,\n  ticketSysId: t ? t.sys_id : null,\n  ticketError: t ? '' : 'ServiceNow did not create a ticket (HTTP ' + r.statusCode + ')'\n} }];\n"
+      },
+      "name": "Attach ticket number",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6016,
+        848
+      ],
+      "id": "a9a0ff38-0de1-4188-9327-e5ea3b12a64b"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-3 step 3.5: the message the reporter sees after submitting the form\nconst j = $json;\nlet title, text;\nif (j.valid === false) {\n  title = 'We could not read that link';\n  text = 'What you entered (\"' + j.raw + '\") is not a valid web address. Please copy the complete link and report it again.';\n} else if (j.allowlisted && !j.verdict) {\n  title = 'Trusted link';\n  text = j.host + ' belongs to a trusted domain on our allow-list. No action is needed. Thank you for reporting!';\n} else {\n  title = j.verdict === 'MALICIOUS' ? 'Dangerous link - do not open it'\n        : j.verdict === 'SUSPICIOUS' ? 'Suspicious link - the SOC will review it'\n        : 'No threat found';\n  text = 'Verdict: ' + j.verdict + ' (risk score ' + j.riskScore + '/100). '\n       + 'Why: ' + (j.reasons || []).join('; ') + '. '\n       + (j.ticketNumber ? 'Ticket: ' + j.ticketNumber + '. ' : '')\n       + (j.ticketError ? 'Note: ' + j.ticketError + '. ' : '')\n       + (j.verdict === 'MALICIOUS' ? 'Do not open the link. If you already entered a password there, change it now and contact the SOC. ' : '')\n       + 'Thank you for reporting!';\n}\nreturn [{ json: { ...j, answerTitle: title, answerText: text } }];\n"
+      },
+      "name": "Build answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6912,
+        848
+      ],
+      "id": "2a0285d3-6787-42d4-a996-78e3e317d256"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "= {{ $json.answerTitle }}",
+        "completionMessage": "=\t{{ $json.answerText }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        7136,
+        848
+      ],
+      "id": "34d90ec6-139f-42ba-bf88-3d6504906a69",
+      "name": "Form",
+      "webhookId": "89034847-794f-4e5f-8150-7463a62577c3"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "pb3-bl-1",
+              "leftValue": "={{ $json.blocklistDomain }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "pb3-bl-2",
+              "leftValue": "={{ $json.ticketNumber }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Blocklist domain?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        6240,
+        864
+      ],
+      "id": "3433cc50-e375-4319-b627-cc0cf245cb0a"
+    },
+    {
+      "parameters": {
+        "authentication": "privateKey",
+        "command": "=sudo -n /usr/local/sbin/soc-blocklist-add.sh {{ $json.domain }} {{ $json.host }} {{ $json.ticketNumber }}"
+      },
+      "name": "Add to blocklist",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        6464,
+        944
+      ],
+      "id": "5d586772-114f-4b1c-8d04-2ac6f6579151",
+      "credentials": {
+        "sshPrivateKey": {
+          "id": "th1FJRCYD68Zwdee",
+          "name": "SSH Private Key account 2"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PB-3 step 3.6: keep all facts and add the blocklist result (SSH output only has stdout/stderr/code)\nconst s = $('Attach ticket number').first().json;\nconst r = $json;\nconst out = String(r.stdout || '').trim();\nconst err = String(r.stderr || (r.error && (r.error.message || r.error)) || '').trim();\nconst ok = r.code === 0;\nconst result = ok ? out : 'Blocklist update FAILED: ' + (err || out || 'no response');\nconst note = 'PB-3 blocklist (automatic): ' + result.replace(/\\n/g, '; ') + '. '\n  + (ok && /ADDED/.test(out)\n      ? 'ACTION NEEDED: an analyst must approve the Wazuh manager reload via the n8n form \"PB3 - Approve blocklist reload\" (ticket ' + s.ticketNumber + '). Until then the new entries are not active.'\n      : (ok ? 'No reload needed.' : 'Check /var/log/soc-lab-blocklist.log on soc-server.'));\nreturn [{ json: { ...s, blocklistResult: result, blocklistAdded: ok && /ADDED/.test(out), blocklistNote: note } }];\n"
+      },
+      "name": "Keep facts + blocklist result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6688,
+        944
+      ],
+      "id": "1cbe661c-b890-4089-a6e1-08fb7de6ecdb"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://YOUR-INSTANCE.service-now.com/api/now/table/incident/{{ $json.ticketSysId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ work_notes: $json.blocklistNote }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "name": "Ticket work note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6912,
+        1152
+      ],
+      "id": "c0a5c6ee-51c6-44ab-a21c-53698e851349",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "4ujTfxW1KS5lwRz3",
+          "name": "ServiceNow n8n Integration"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Report Phishing Form": {
+      "main": [
+        [
+          {
+            "node": "Normalise URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise URL": {
+      "main": [
+        [
+          {
+            "node": "Valid URL?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Allow-listed?": {
+      "main": [
+        [
+          {
+            "node": "BENIGN (allow-listed)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "VT URL report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VT URL report": {
+      "main": [
+        [
+          {
+            "node": "Known to VT?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Known to VT?": {
+      "main": [
+        [
+          {
+            "node": "VT URL summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unknown URL (404)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unknown URL (404)?": {
+      "main": [
+        [
+          {
+            "node": "VT submit URL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "VT URL summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VT submit URL": {
+      "main": [
+        [
+          {
+            "node": "Wait 20 s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 20 s": {
+      "main": [
+        [
+          {
+            "node": "VT get analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VT get analysis": {
+      "main": [
+        [
+          {
+            "node": "VT URL summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid URL?": {
+      "main": [
+        [
+          {
+            "node": "Allow-listed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "INVALID input (stop)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VT URL summary": {
+      "main": [
+        [
+          {
+            "node": "VT domain report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VT domain report": {
+      "main": [
+        [
+          {
+            "node": "Risk score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Risk score": {
+      "main": [
+        [
+          {
+            "node": "Ticket needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ticket needed?": {
+      "main": [
+        [
+          {
+            "node": "Build ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build ticket": {
+      "main": [
+        [
+          {
+            "node": "Create ServiceNow incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create ServiceNow incident": {
+      "main": [
+        [
+          {
+            "node": "Attach ticket number",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach ticket number": {
+      "main": [
+        [
+          {
+            "node": "Build answer",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Blocklist domain?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build answer": {
+      "main": [
+        [
+          {
+            "node": "Form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "BENIGN (allow-listed)": {
+      "main": [
+        [
+          {
+            "node": "Build answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "INVALID input (stop)": {
+      "main": [
+        [
+          {
+            "node": "Build answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blocklist domain?": {
+      "main": [
+        [
+          {
+            "node": "Add to blocklist",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add to blocklist": {
+      "main": [
+        [
+          {
+            "node": "Keep facts + blocklist result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep facts + blocklist result": {
+      "main": [
+        [
+          {
+            "node": "Ticket work note",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {},
+  "nodeGroups": [],
+  "tags": []
+}
